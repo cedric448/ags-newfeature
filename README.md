@@ -24,8 +24,11 @@
 | TC-10 | 系统盘真实生效验证（含存量工具更新与特殊档位） | ✅ PASS | 15/15 | [报告](reports/cases/TC-10-SYSTEM-DISK.md) |
 | TC-11 | 镜像预热 PreCacheImage 接口 | ✅ PASS | 14/14 | [报告](reports/cases/TC-11-PRECACHE.md) |
 | TC-12 | VPC 代理出网 + NetworkPolicy 禁网/放行 | ✅ PASS | 11/11 | [报告](reports/cases/TC-12-NETPOLICY.md) |
+| TC-GPU | GPU 沙箱全链路（镜像/工具/运行/存储/访问） | ⚠️ 4 组通过 / 1 组缺陷 | 35/40 | [用例全集](reports/TC-GPU-CASES.md) |
 
-**合计：11 个测试例，107 个检查点，83 通过 / 1 失败 / 其余为无差异、无收益或能力受限；累计 2 个缺陷（BUG-01/02）。**
+**合计：12 个测试例，147 个检查点；累计 3 个缺陷（BUG-01/02、DEFECT-GPU-01）。**
+
+> TC-GPU 为 20 个用例的独立套件，详见 [reports/TC-GPU-CASES.md](reports/TC-GPU-CASES.md)。
 
 完整结论、关键发现与文档偏差清单见 **[reports/SUMMARY.md](reports/SUMMARY.md)**。
 
@@ -253,6 +256,69 @@ AGS 沙箱内 `clock_gettime(CLOCK_MONOTONIC)` **不走 vDSO 快路径**，每�
 - 性能离散度大（同配置实例间可达 11 倍），单次测量不宜作绝对基准
 
 完整的 12 条文档与实现偏差见 [reports/SUMMARY.md](reports/SUMMARY.md)。
+
+---
+
+## GPU 沙箱测试（TC-GPU）
+
+20 个用例，五组递进，覆盖 `GPU/p.md` 的三项要求。完整文档见 **[reports/TC-GPU-CASES.md](reports/TC-GPU-CASES.md)**
+（测试设计 / 测试步骤 / 测试结论三部分）。
+
+| 组 | 用例 | 结论 | 说明 |
+|---|---|---|---|
+| **A 镜像** | GPU-01 ~ 03 | ✅ PASS | Dockerfile 合规、校验脚本自检、官方镜像 |
+| **B 工具** | GPU-04 ~ 08 | ✅ PASS | 创建/回查 + 2 个负例 |
+| **C 运行** | GPU-09 ~ 13 | ✅ PASS | 单卡识别、CUDA 真实计算 |
+| **D 存储** | GPU-14 ~ 18 | ❌ **FAIL** | GPU + StorageMounts 组合缺陷 |
+| **E 访问** | GPU-19 ~ 20 | ✅ PASS | Token 鉴权 204 / 401 |
+
+### 实测基线
+
+| 项 | 值 |
+|---|---|
+| GPU | NVIDIA GeForce RTX 5090 D v2 |
+| 显存 | 24455 MiB |
+| 驱动 / CUDA | 590.48.01 / 13.1（驱动支持） |
+| 镜像 runtime | 12080（CUDA 12.8） |
+| Tool 创建耗时 | 5.3 s |
+| 实例启动耗时 | 102 ~ 135 s（含排队） |
+
+### CUDA 计算校验结果
+
+```json
+{ "backend": "cuda", "correct": true, "checksum": 130560.0, "elements": 256 }
+```
+
+### 缺陷
+
+| ID | 严重度 | 摘要 |
+|---|---|---|
+| **DEFECT-GPU-01** | 高 | GPU 工具 + 任何 StorageMounts 都无法启动实例（Image→500，AgentBucket→FAILED） |
+| ISSUE-GPU-01 | 低 | 缺 `GPUResourceGroupId` 时报「CPU/Memory 必填」，信息误导 |
+| ISSUE-GPU-02 | 中 | 实例刚 RUNNING 时 envd 返回 425 Too Early，建议调用方重试 |
+
+### 目录
+
+| 路径 | 说明 |
+|---|---|
+| [`reports/TC-GPU-CASES.md`](reports/TC-GPU-CASES.md) | **用例全集**（设计/步骤/结论） |
+| [`reports/TC-GPU-SUMMARY.md`](reports/TC-GPU-SUMMARY.md) | 执行报告（证据原文） |
+| [`scripts/tc_gpu.py`](scripts/tc_gpu.py) | 20 用例可执行实现 |
+| [`testcases/gpu/`](testcases/gpu/) | 每个用例独立明细文档 |
+| [`GPU/image/`](GPU/image/) | 镜像资产（Dockerfile / gpu_check.py / build.sh） |
+
+### 执行
+
+```bash
+python3 scripts/tc_gpu.py --all
+
+# 或分组（推荐顺序 A → B → C → E → D）
+python3 scripts/tc_gpu.py --group image
+python3 scripts/tc_gpu.py --group tool
+python3 scripts/tc_gpu.py --group runtime
+python3 scripts/tc_gpu.py --group access
+python3 scripts/tc_gpu.py --group storage
+```
 
 ---
 
