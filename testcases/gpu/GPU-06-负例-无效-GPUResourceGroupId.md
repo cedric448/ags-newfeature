@@ -3,8 +3,8 @@
 | 项 | 值 |
 |---|---|
 | 结论 | **PASS** |
-| 执行时间 | 2026-11-30 12:38:31 |
-| 耗时 | 0.2s |
+| 执行时间 | 2026-11-30 13:49:12 |
+| 耗时 | 487.2s |
 
 ## 测试目的
 
@@ -18,4 +18,4 @@
 
 | # | 步骤 | 结论 | 耗时 | 说明 |
 |---|------|------|------|------|
-| 1 | 按预期被拒绝 | ✅ PASS | 0.0s | [ResourceNotFound] [TencentCloudSDKException] code:ResourceNotFound message:GPU resource group or resource not found requestId:fc248d45-972e-44c3-916b-bf13be7dac6c (RequestId: fc248d45-972e-44c3-916b- |
+| 1 | 按预期被拒绝 | ✅ PASS | 0.0s | [ResourceNotFound] [TencentCloudSDKException] code:ResourceNotFound message:GPU resource group or resource not found requestId:997837a1-f364-4262-98eb-077c4f766e36 (RequestId: 997837a1-f364-4262-98eb- |

@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | **BLOCKED** |
-| 执行时间 | 2026-11-30 12:52:52 |
-| 耗时 | 0.2s |
+| 结论 | **PASS** |
+| 执行时间 | 2026-11-30 13:49:13 |
+| 耗时 | 487.1s |
 
 ## 测试目的
 
@@ -18,8 +18,12 @@ GPU-04 工具 ACTIVE
 
 | # | 步骤 | 结论 | 耗时 | 说明 |
 |---|------|------|------|------|
-| 1 | 启动 GPU 实例 | ⛔ BLOCKED | 0.0s | GPU 资源组当前无空闲卡：[ResourceUnavailable] [TencentCloudSDKException] code:ResourceUnavailable message:GPU resources are unavailable requestId:a86d204c-8dce-4936-9276-9230dc34ba0e (RequestId: a86d204c- |
+| 1 | StartSandboxInstance 返回实例 ID | ✅ PASS | 0.0s | eppfyacsqn7kfbgjqah6g7ngqkkwud5m5m6y5kn5 |
+| 2 | 实例达到 RUNNING | ✅ PASS | 0.0s | 启动耗时 134.8s |
 
 ## 备注
 
-- 这是资源池状态，不是配置缺陷；待资源释放后重跑本组即可
+- 第 1 次启动遇 GPU 资源占用，30s 后重试
+- 第 2 次启动遇 GPU 资源占用，30s 后重试
+- 第 3 次启动遇 GPU 资源占用，30s 后重试
+- 第 4 次启动遇 GPU 资源占用，30s 后重试

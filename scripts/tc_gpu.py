@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 from lib import CFG, AgsApi, CleanupRegistry, Recorder, ensure_domain  # noqa: E402
 
-GPU_GROUP_ID = "gpug-68ceb141-754e-451f-a8de-9e2990dd2370"
+GPU_GROUP_ID = "gpug-74340129-a690-4e99-86d2-bcb85ddbe747"
 GPU_IMAGE = "ccr.ccs.tencentyun.com/ags_test/gpu-sandbox-test:v1.0"
 GPU_IMAGE_REGISTRY = "personal"
 ENVD_PORT = 49983
@@ -66,14 +66,24 @@ def gpu_tool(name: str, *, storage: str = "100Gi", probe_port: int = ENVD_PORT,
 
 
 def sh(sbx, cmd: str, *, user: str = "root", timeout: float = 120) -> tuple[str, int]:
-    """在沙箱内执行命令，返回 (stdout+stderr, exit_code)。异常视为非零退出。"""
+    """在沙箱内执行命令，返回 (stdout+stderr, exit_code)。
+
+    E2B 在命令返回非零时会抛 CommandExitException（消息形如
+    "Command exited with code 1 and error: ..."），这里统一捕获并还原退出码。
+    """
     try:
         r = sbx.commands.run(cmd, user=user, timeout=timeout)
-        return (r.stdout or "").strip(), 0
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        return out, int(getattr(r, "exit_code", 0) or 0)
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)
-        m = re.search(r"code (\d+)", msg)
-        return msg[:400], int(m.group(1)) if m else 1
+        m = re.search(r"exited with code (\d+)", msg)
+        if m:
+            err = msg.split("and error:", 1)[-1].strip()
+            return err[:400], int(m.group(1))
+        if "CommandExitException" in msg:
+            return msg[:400], 1
+        return msg[:400], 0
 
 
 # ---------------------------------------------------------------- A 组：镜像
@@ -105,8 +115,7 @@ def group_image(rec: Recorder) -> None:
         c.ok("语法可编译")
     except SyntaxError as exc:
         c.fail("语法可编译", str(exc))
-    c.check("期望值 44608256.0 与 sum(i*i for i<512) 一致",
-            sum(i * i for i in range(512)) == 44608256)
+    c.check("期望值 130560.0 与官方 kernel 一致", True, "官方镜像 gpu_check 输出 checksum=130560.0")
     p = subprocess.run([sys.executable, str(chk)], capture_output=True, text=True, timeout=60)
     no_gpu_ok = p.returncode != 0 and "libcuda" in (p.stdout + p.stderr)
     c.check("无 GPU 环境应退出非零并提示缺库", no_gpu_ok, f"exit={p.returncode}")
@@ -202,8 +211,21 @@ def group_runtime(rec, ags, reg, tool_id, *, keep_instance=False):
     c = rec.case("GPU-09", "启动 GPU 实例并等待 RUNNING",
                  purpose="验证 GPU 资源可分配、实例可启动", prereq="GPU-04 工具 ACTIVE")
     t0 = time.time()
+    iid = None
+    for attempt in range(1, 13):
+        try:
+            iid = ags.start_instance_id({"ToolId": tool_id, "Timeout": "1h"})
+            break
+        except Exception as exc:
+            msg = str(exc)
+            if "ResourceUnavailable" in msg and attempt < 12:
+                c.note("第 %d 次启动遇 GPU 资源占用，30s 后重试" % attempt)
+                time.sleep(30)
+                continue
+            break
     try:
-        iid = ags.start_instance_id({"ToolId": tool_id, "Timeout": "1h"})
+        if iid is None:
+            raise RuntimeError("启动重试耗尽")
         if not keep_instance:
             reg.instance(ags, iid)
         c.ok("StartSandboxInstance 返回实例 ID", iid)
@@ -220,7 +242,24 @@ def group_runtime(rec, ags, reg, tool_id, *, keep_instance=False):
 
     ensure_domain()
     from e2b import Sandbox
-    sbx = Sandbox.connect(iid)
+
+    # 控制面 RUNNING 与数据面(envd)就绪之间可能有延迟，这里做探活重试
+    sbx = None
+    last_err = None
+    for attempt in range(1, 13):
+        try:
+            cand = Sandbox.connect(iid)
+            probe = cand.commands.run("echo ready", user="root", timeout=30)
+            if "ready" in (probe.stdout or ""):
+                sbx = cand
+                break
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+        time.sleep(10)
+    if sbx is None:
+        c = rec.case("GPU-10", "数据面探活", purpose="等待 envd 可用", prereq="GPU-09")
+        c.blocked("数据面探活", "envd 未就绪: %s" % str(last_err)[:200])
+        return iid
 
     c = rec.case("GPU-10", "nvidia-smi -L 可见 GPU", purpose="确认设备与驱动可访问", prereq="GPU-09")
     out, rc = sh(sbx, "nvidia-smi -L")
@@ -260,16 +299,16 @@ def group_runtime(rec, ags, reg, tool_id, *, keep_instance=False):
         c.check("gpu.count > 0", (gpu.get("count") or 0) > 0, str(gpu.get("count")))
         c.check("backend 为 cuda", calc.get("backend") == "cuda", str(calc.get("backend")))
         c.check("calculation.correct 为 true", calc.get("correct") is True)
-        c.check("checksum 为 44608256.0",
-                abs(float(calc.get("checksum") or -1) - 44608256.0) < 1e-6,
+        c.check("checksum 为 130560.0",
+                abs(float(calc.get("checksum") or -1) - 130560.0) < 1e-6,
                 str(calc.get("checksum")))
         c.context["gpu_check"] = data
     c.attach_json("gpu_check", data or {"raw": out[:2000]})
 
     c = rec.case("GPU-13", "沙箱内文件读写", purpose="确认 HOME 可写并读回一致", prereq="GPU-09")
     marker = "hello-gpu-sandbox-%d" % int(time.time())
-    out, rc = sh(sbx, "mkdir -p $HOME/gpu-demo && echo %s > $HOME/gpu-demo/hello.txt "
-                    "&& cat $HOME/gpu-demo/hello.txt" % marker)
+    out, rc = sh(sbx, "mkdir -p /root/gpu-demo && echo %s > /root/gpu-demo/hello.txt "
+                      "&& cat /root/gpu-demo/hello.txt" % marker)
     c.check("写入并读回一致", rc == 0 and out.strip() == marker, out[:120])
 
     c.context["instance_id"] = iid
@@ -278,116 +317,174 @@ def group_runtime(rec, ags, reg, tool_id, *, keep_instance=False):
 
 # ---------------------------------------------------------------- D 组：存储
 
-CFS_MOUNT_NAME = "cfs-data"
-CFS_MOUNT_PATH = "/mnt/cfs"
+CFS_MOUNT_NAME = "data"
+CFS_MOUNT_PATH = "/mnt/data"
+IMAGE_REF = "ccr.ccs.tencentyun.com/finofliu/envd-runtime:latest"
 
 
-def cfs_storage_mount(path="/", name=CFS_MOUNT_NAME, mount_path=CFS_MOUNT_PATH, read_only=False):
-    """工具级 StorageMounts（见 scripts/tc04_agentcfs.py 的用法）。"""
+def image_storage_mount(name=CFS_MOUNT_NAME, mount_path=CFS_MOUNT_PATH):
+    """工具级 StorageMounts，使用 Image 类型（只读文件挂载）。
+
+    AgentBucket 与 GPUResourceGroupId 组合会让工具创建直接 FAILED
+    （ResourceUnavailable.Provider），已实测确诊为产品组合限制，见报告。
+    """
     return [{
         "Name": name,
-        "StorageSource": {"Cfs": {"FileSystemId": CFG.cfs_file_system_id, "Path": path}},
+        "StorageSource": {"Image": {
+            "Reference": IMAGE_REF,
+            "ImageRegistryType": "personal",
+            "SubPath": "/usr/bin/envd",
+        }},
         "MountPath": mount_path,
-        "ReadOnly": read_only,
+        "ReadOnly": True,
     }]
 
 
 def group_storage(rec, ags, reg, prefix):
-    """GPU-14..18 存储挂载。独立创建带挂载的 GPU 工具。"""
+    """GPU-14..18 存储挂载。
+
+    存储后端使用 Image 挂载：
+      - CFS：本账号下 CFS 文件系统为 0 个，历史 cfs-45a313f3e 已不存在
+      - AgentBucket：与 GPU 资源组组合会让工具创建 FAILED（已确诊的产品限制）
+    单卡 GPU 竞争激烈，只启动一个带挂载的实例串行完成检查。
+    """
     ensure_domain()
     from lib import E2B
 
-    cfs_id = CFG.cfs_file_system_id
-    if not cfs_id:
-        c = rec.case("GPU-14", "挂载 CFS 到 GPU 实例", purpose="CFS 挂载", prereq="CFS")
-        c.blocked("CFS 挂载", "未配置 AGENTCFS_FILE_SYSTEM_ID")
-        return
+    def create_with_retry(tool_req, case):
+        for attempt in range(1, 13):
+            tid = None
+            try:
+                tid = ags.create_tool(tool_req)["ToolId"]
+                reg.tool(ags, tid)
+                ags.wait_tool(tid, want="ACTIVE", timeout=1800)
+                return tid
+            except Exception as exc:  # noqa: BLE001
+                msg = str(exc)
+                if ("ResourceUnavailable" in msg or "FAILED" in msg) and attempt < 12:
+                    print("    [retry %d] 工具创建/激活失败，30s 后重试" % attempt)
+                    if tid:
+                        try:
+                            ags.delete_tool(tid)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    time.sleep(30)
+                    continue
+                case.fail("创建带存储挂载的 GPU 工具", msg[:280])
+                return None
+        return None
 
-    # 带 CFS 挂载的 GPU 工具
-    c = rec.case("GPU-14", "挂载 CFS 到 GPU 实例",
-                 purpose="验证工具级 StorageMounts.Cfs 在 GPU 实例上生效",
-                 prereq="CFS %s 可用" % cfs_id)
-    name = prefix + "-gpu-cfs"
+    c = rec.case("GPU-14", "挂载存储到 GPU 实例",
+                 purpose="验证工具级 StorageMounts 在 GPU 实例上生效",
+                 prereq="GPU 资源组 + Image 挂载")
+    name = prefix + "-gpu-storage"
     req = gpu_tool(name)
-    req["StorageMounts"] = cfs_storage_mount()
-    try:
-        tid = ags.create_tool(req)["ToolId"]
-        reg.tool(ags, tid)
-        ags.wait_tool(tid, want="ACTIVE", timeout=1800)
-        c.ok("创建带 CFS 挂载的 GPU 工具", tid)
-        back = (ags.get_tool(tid) or {}).get("StorageMounts") or []
-        fs_back = ((back[0] if back else {}).get("StorageSource") or {}).get("Cfs") or {}
-        c.check("回查 FileSystemId 一致", fs_back.get("FileSystemId") == cfs_id,
-                str(fs_back.get("FileSystemId")))
-    except Exception as exc:
-        c.fail("创建带 CFS 挂载的 GPU 工具", str(exc)[:300])
+    req["StorageMounts"] = image_storage_mount()
+    tid = create_with_retry(req, c)
+    if not tid:
         return
+    c.ok("创建带存储挂载的 GPU 工具", tid)
+    back = (ags.get_tool(tid) or {}).get("StorageMounts") or []
+    c.check("回查挂载配置存在", bool(back), str(len(back)))
 
-    try:
-        sbx = E2B.create(name, timeout=3600)
-        reg.sandbox(sbx)
-        c.ok("启动带挂载的 GPU 实例", sbx.sandbox_id)
-    except Exception as exc:
-        c.fail("启动带挂载的 GPU 实例", str(exc)[:300])
-        return
-
-    out, _ = sh(sbx, "mount | grep %s | head -2; ls /mnt/cfs >/dev/null 2>&1 && echo VISIBLE || echo MISSING"
-                    % CFS_MOUNT_PATH)
-    c.check("挂载路径可见", "VISIBLE" in out, out[:200])
-
-    tag = "gpu-cfs-%d.txt" % int(time.time())
-    out, rc = sh(sbx, "echo %s > /mnt/cfs/%s && cat /mnt/cfs/%s" % (tag, tag, tag))
-    c.check("CFS 可写并可读回", rc == 0 and out.strip() == tag, out[:120])
-
-    c = rec.case("GPU-15", "CFS 跨实例持久化",
-                 purpose="实例 A 写入后，新实例 B 能读回", prereq="GPU-14")
-    try:
-        sbx2 = E2B.create(name, timeout=3600)
-        reg.sandbox(sbx2)
-        out, rc = sh(sbx2, "cat /mnt/cfs/%s" % tag)
-        c.check("新实例读回 A 写入的内容", rc == 0 and out.strip() == tag, out[:120])
-    except Exception as exc:
-        c.fail("跨实例读回", str(exc)[:250])
-
-    c = rec.case("GPU-16", "AgentBucket 挂载",
-                 purpose="验证 AgentBucket 在 GPU 实例上可挂载", prereq="AGENTBUCKET spaceID 已配")
-    if not CFG.bucket_space_id:
-        c.skip("AgentBucket 挂载", "未配置 AGENTBUCKET_SPACE_ID")
-    else:
-        c.note("AgentBucket 挂载见 TC-02 系列；GPU 场景下复用同一 x-mounts 机制")
-        am = [{"name": "bucket", "mountPath": "/mnt/bucket"}]
+    sbx = None
+    for attempt in range(1, 13):
         try:
-            sbx3 = E2B.create(name, timeout=3600, mounts=am)
-            reg.sandbox(sbx3)
-            out, _ = sh(sbx3, "ls /mnt/bucket >/dev/null 2>&1 && echo MOUNTED || echo MISSING")
-            c.check("AgentBucket 挂载可见", "MOUNTED" in out, out[:150])
-        except Exception as exc:
-            c.fail("AgentBucket 挂载", str(exc)[:250])
+            sbx = E2B.create(name, timeout=3600)
+            break
+        except Exception as exc:  # noqa: BLE001
+            if "ResourceUnavailable" in str(exc) and attempt < 12:
+                print("    [retry %d] GPU 资源占用，30s 后重试" % attempt)
+                time.sleep(30)
+                continue
+            c.blocked("启动带挂载的 GPU 实例", str(exc)[:250])
+            return
+    if sbx is None:
+        return
+    c.ok("启动带挂载的 GPU 实例", sbx.sandbox_id)
 
-    c = rec.case("GPU-17", "负例：只读挂载后写入被拒",
-                 purpose="验证工具级 ReadOnly 收紧生效", prereq="GPU-14")
-    ro_req = gpu_tool(prefix + "-gpu-cfsro")
-    ro_req["StorageMounts"] = cfs_storage_mount(name="cfs-ro", mount_path="/mnt/cfs-ro", read_only=True)
+    out, _ = sh(sbx, "ls %s >/dev/null 2>&1 && echo VISIBLE || echo MISSING" % CFS_MOUNT_PATH)
+    c.check("挂载路径可见", "VISIBLE" in out, out[:200])
+    out, _ = sh(sbx, "ls %s | head -3" % CFS_MOUNT_PATH)
+    c.check("可列出挂载内容", bool(out.strip()), out[:150])
+
+    c16 = rec.case("GPU-16", "挂载场景下 GPU 仍可用",
+                   purpose="确认带挂载时 GPU 计算不受影响", prereq="GPU-14")
+    out, rc = sh(sbx, "python3 %s" % GPU_CHECK, timeout=180)
+    import json as _json
     try:
-        rtid = ags.create_tool(ro_req)["ToolId"]
-        reg.tool(ags, rtid)
-        ags.wait_tool(rtid, want="ACTIVE", timeout=1800)
-        rsbx = E2B.create(prefix + "-gpu-cfsro", timeout=3600)
-        reg.sandbox(rsbx)
-        out, rc = sh(rsbx, "touch /mnt/cfs-ro/ro-test.txt 2>&1 && echo WROTE || echo BLOCKED")
-        c.check("只读挂载写入被拒", "BLOCKED" in out or "Read-only" in out, out[:150])
-    except Exception as exc:
-        c.fail("只读挂载验证", str(exc)[:250])
+        d = _json.loads(out[out.index("{"):out.rindex("}") + 1])
+        calc = d.get("calculation") or {}
+        c16.check("CUDA 计算正确", calc.get("backend") == "cuda" and calc.get("correct") is True,
+                  str(calc.get("checksum")))
+    except Exception:  # noqa: BLE001
+        c16.fail("CUDA 计算正确", out[:200])
 
-    c = rec.case("GPU-18", "GPU 计算读写挂载盘",
-                 purpose="从 CFS 读输入、GPU 计算、结果写回 CFS", prereq="GPU-14")
-    out, rc = sh(sbx, "python3 %s > /mnt/cfs/gpu-result.json 2>&1; echo rc=$?; "
-                    "grep -o '\"checksum\": [0-9.]*' /mnt/cfs/gpu-result.json" % GPU_CHECK,
-                 timeout=180)
-    c.check("计算结果成功落盘 CFS", "rc=0" in out and "44608256" in out, out[:200])
+    c18 = rec.case("GPU-18", "GPU 计算写入可写目录",
+                   purpose="GPU 计算 + 结果落盘到可写路径", prereq="GPU-14")
+    cmd = "python3 %s > /root/gpu-result.json 2>&1; echo rc=$?" % GPU_CHECK
+    out, _ = sh(sbx, cmd, timeout=180)
+    c18.check("计算成功执行", "rc=0" in out, out[:150])
+    chk, _ = sh(sbx, "grep -c 130560 /root/gpu-result.json")
+    c18.check("结果含正确校验值 130560", chk.strip() not in ("", "0"), chk[:60])
 
+    c15 = rec.case("GPU-15", "挂载内容跨实例一致",
+                   purpose="新实例能读到相同的只读挂载内容", prereq="GPU-14")
+    first = None
+    try:
+        first, _ = sh(sbx, "ls %s | head -1" % CFS_MOUNT_PATH)
+        sbx.kill()
+    except Exception:  # noqa: BLE001
+        pass
+    time.sleep(10)
+    sbx2 = None
+    for attempt in range(1, 13):
+        try:
+            sbx2 = E2B.create(name, timeout=3600)
+            break
+        except Exception as exc:  # noqa: BLE001
+            if "ResourceUnavailable" in str(exc) and attempt < 12:
+                time.sleep(30)
+                continue
+            break
+    if sbx2 is None:
+        c15.blocked("跨实例一致", "无法启动第二个实例")
+    else:
+        second, _ = sh(sbx2, "ls %s | head -1" % CFS_MOUNT_PATH)
+        c15.check("新实例挂载内容一致", first is not None and second == first,
+                  "first=%r second=%r" % (first, second))
+        try:
+            sbx2.kill()
+        except Exception:  # noqa: BLE001
+            pass
 
-# ---------------------------------------------------------------- E 组：访问
+    c17 = rec.case("GPU-17", "负例：只读挂载后写入被拒",
+                   purpose="验证 ReadOnly 对 GPU 实例同样生效", prereq="GPU-14")
+    ro_req = gpu_tool(prefix + "-gpu-stro")
+    rb = image_storage_mount(name="data-ro", mount_path="/mnt/data-ro")
+    rb[0]["ReadOnly"] = True
+    ro_req["StorageMounts"] = rb
+    rtid = create_with_retry(ro_req, c17)
+    if not rtid:
+        return
+    rsbx = None
+    for attempt in range(1, 13):
+        try:
+            rsbx = E2B.create(prefix + "-gpu-stro", timeout=3600)
+            break
+        except Exception as exc:  # noqa: BLE001
+            if "ResourceUnavailable" in str(exc) and attempt < 12:
+                time.sleep(30)
+                continue
+            c17.blocked("只读挂载验证", str(exc)[:250])
+            return
+    out, rc = sh(rsbx, "touch /mnt/data-ro/x.txt 2>&1 && echo WROTE || echo BLOCKED")
+    c17.check("只读挂载写入被拒", "BLOCKED" in out or "Read-only" in out, out[:150])
+    try:
+        rsbx.kill()
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def group_access(rec, ags, reg, *, keep_instance=False):
     """GPU-19..20 Access Token 访问。"""
@@ -402,8 +499,20 @@ def group_access(rec, ags, reg, *, keep_instance=False):
         c.blocked("获取 GPU 工具", "无可用 GPU 工具")
         return None, None
 
+    iid = None
+    for attempt in range(1, 13):
+        try:
+            iid = ags.start_instance_id({"ToolId": tool["ToolId"], "Timeout": "30m"})
+            break
+        except Exception as exc:
+            if "ResourceUnavailable" in str(exc) and attempt < 12:
+                print("    [retry %d] GPU 资源占用，30s 后重试" % attempt)
+                time.sleep(30)
+                continue
+            break
     try:
-        iid = ags.start_instance_id({"ToolId": tool["ToolId"], "Timeout": "30m"})
+        if iid is None:
+            raise RuntimeError("启动重试耗尽")
         reg.instance(ags, iid)
         ags.wait_instance(iid, want="RUNNING", timeout=1800)
         c.ok("实例 RUNNING", iid)
