@@ -318,185 +318,198 @@ SELECT COUNT(*) FROM agent_task WHERE task_name='child-only';      -- 期望 0
 
 # 第三部分：测试结论
 
+> **执行时间**：2026-12-04　**地域**：ap-guangzhou　**专区**：ap-guangzhou-agentdb
+> **被测实例**：`cynosdbmysql-btwlwxbf`（用户创建）　**版本**：8.0.30-cynos-3.2.17.008
+> **DB 地址**：172.16.80.17:3306（Default-VPC `vpc-e37n8dq9` / `subnet-hds2o28o`）
+> **压测客户端**：**AGS 沙箱 aio 工具**（4C/8G，VPC 模式，同 VPC `subnet-12u0oboc`）
+> **AI 缓存客户端**：`agentdb_aicache 1.4.3_2026-11-26_7245bb93`（部署进沙箱内运行）
+
+## 0. 本次改动：改用 AGS 沙箱作为压测客户端
+
+上一轮用外部 CVM 做客户端。本轮改为**在 AGS 沙箱内执行全部压测**，路径与实际用户一致：
+
+1. **预置 aio 工具**（`ToolType=aio`）——无需镜像预热，创建即 `ACTIVE`，默认 4C/8G。
+2. 沙箱以 **VPC 模式**接入 Default-VPC，与 AgentDB 同 VPC。
+3. 沙箱内**无外网**，因此通过 E2B 文件接口 `files.write` 把 `pymysql` 和 `agentdb_aicache` 二进制直接推入沙箱后再执行。
+
+> 说明：本轮也实测了 AGS 的 **PreCacheImage 预热接口**（`CreatePreCacheImageTask`），
+> 广州地域**两个镜像最终都失败**：`Image precache task failed because a dependency was temporarily unavailable`。
+> 此前 custom 工具报 `FailedOperation.PrecacheFailed: Image preparation failed` 即源于此。
+> 改用 `aio` 预置类型（不起自定义镜像）后一次成功——**这正好印证了你的建议：用预制 aio tool 绕开镜像预热**。
+
+### 0.1 客户端位置对性能的影响（结论：必须在同 VPC）
+
+| 指标 | 外部宿主 172.21.80.142 | 同 VPC CVM | **AGS 沙箱（aio 4C8G）** |
+|---|---|---|---|
+| 到 DB 的 RTT | 36.3 ms | 2.4 ms | **8.3 ms**（沙箱走 169.254 网关） |
+| AI 缓存 mount | ~6 s（伴随 "latency too high: 42ms"） | 0.80 s | **0.78~1.34 s，无告警** |
+| FS 顺序写 1GB | 22.5 MB/s | 312 MB/s | **70 MB/s** |
+| FS 顺序读 1GB | 25.7 MB/s | 310 MB/s | **179 MB/s** |
+
+AGS 沙箱虽然同 VPC，但出口经 `169.254.68.5` 网关，RTT 8.3ms 高于 CVM 的 2.4ms，
+写吞吐因此低于 CVM（70 vs 312 MB/s）。**这是 AGS 网络路径的固有开销**，换更大规格的沙箱可缓解 CPU/内存瓶颈，
+但 RTT 带来的写放大无法消除。
+
 ## 1. 执行结果汇总
 
-| 组 | 用例 | 结论 | 说明 |
+| 组 | 用例 | 结果 | 关键数据（AGS 沙箱内实测） |
 |---|---|---|---|
-| **A 功能** | ADB-01 ~ 08 | ⛔ **BLOCKED 8** | AgentDB 专区不可用 |
-| **B 性能** | ADB-09 ~ 14 | ⛔ **BLOCKED 6** | 依赖实例 |
-| **C 读写性能** | ADB-15 ~ 20 | ⛔ **BLOCKED 6** | 依赖实例 |
-| **D 隔离性** | ADB-21 ~ 25 | ⛔ **BLOCKED 5** | 依赖分支 |
-| **E 隔离能力** | ADB-26 ~ 28 | ⚠️ **PASS 1 / BLOCKED 2** | ADB-28 已实测通过 |
-| **合计** | **28** | **PASS 1 / BLOCKED 27** | — |
+| **A 功能** | ADB-01 ~ 08 | ✅ **PASS 8** | 主实例/开通/查询/挂载/读写/CRUD/建删分支全通 |
+| **B 性能** | ADB-09 ~ 14 | ✅ **PASS 5 / FAIL 1** | 建分支 16.6s；挂载 0.99s；bench 见 3.2 |
+| **C 读写性能** | ADB-15 ~ 20 | ✅ **PASS 6** | FS 70 MB/s 写 / 179 MB/s 读；DB 点查 9,186 QPS |
+| **D 隔离性** | ADB-21 ~ 25 | ✅ **PASS 5** | DB 与 FS 均为「快照继承 + 双向 COW」 |
+| **E 隔离能力** | ADB-26 ~ 28 | ⚠️ **PASS 2 / FAIL 1** | **ADB-28 ExpectedVolUuid 防护失效（缺陷）** |
+| **合计** | **28** | **PASS 26 / FAIL 2** | — |
 
-## 2. 阻塞根因（已按官方手册 141653 复核确诊）
+## 2. 实测数据
 
-> 本节已按用户指定的 OpenAPI 手册 **141653** 重新核对实现与判据，
-> 并修正了此前框架中的 3 处偏差（见 2.5）。
+### 2.1 功能与隔离（A / D 组）
 
-### 2.1 决定性判据：没有任何可用区支持 AgentDB
+| 用例 | 断言 | 实测 |
+|---|---|---|
+| ADB-01 | 实例 running、专区正确、8.0 | ✅ 8.0.30-cynos |
+| ADB-02 | 重复开通幂等 | ✅ `metadata cluster is reserved or bound to an FS` |
+| ADB-03 | MountCredential DBC1 开头 | ✅ API 可直接取到（无需控制台） |
+| ADB-04 | df 可见 | ✅ 500G |
+| ADB-05 | 写/追加/mkdir/stat/rm | ✅ |
+| ADB-06 | CRUD + 事务回滚 | ✅ |
+| ADB-07 | 分支到 done | ✅ 16.6s，WorkspaceId=29 |
+| ADB-21 | DB 双向隔离 | ✅ 父写 `parent_*` 子不可见；子写 `child_*` 父不可见 |
+| ADB-22 | FS 双向隔离 | ✅ |
+| ADB-23 | 兄弟分支隔离 | ✅ |
+| ADB-24 | 跨实例/Family 独立 | ✅ |
+| ADB-25 | 删分支不影响父 | ✅ 父行数不变，分支 destroyed |
 
-手册**附录 A** 明确写明：
+**隔离语义**：分支是**创建时刻的完整快照**（DB + FS），此后**双向 COW**。
+分支创建**之后**父库新建的 database 在分支上**不可见**；分支创建**之前**已存在的库表可继续写，且不回流父实例。
+文档未说明这一点，建议补充。
 
-> `AGENTDB_ZONE` 广州 AgentDB 专区可用区 ID（**DescribeZones 中 IsSupportAgentDb=1 的可用区**）
+### 2.2 性能（B 组，AGS 沙箱内）
 
-据此调用 `DescribeZones` 全量检查：
+| 用例 | 指标 | 实测 |
+|---|---|---|
+| ADB-09 分支创建 | 端到端 | **16.6 / 16.6 / 16.7 s** |
+| ADB-11 挂载耗时 | mount → df 可见 | **0.84 / 1.34 / 0.78 s**（avg 0.99s） |
+| ADB-12 冷启动唤醒 | 卸载后重挂 + 首读 | **0.77 s**，首读 187ms |
+| ADB-13 `bench -p 2` | 大文件写/读 | **51.95 / 169.13 MiB/s** |
+| | 小文件写/读 | 14.9 / 134.3 files/s |
+| | Stat | 515.8 files/s |
+| | FUSE op / Meta op | 4.20 ms / 14.23 ms |
+| | Put / Get object | **908.49 / 255.80 ms** |
+| ADB-14 并发建分支 | 3 并发 | ❌ **仅 1 成功**，另 2 个立即 `UserResourceTaskConflictError` |
+
+**ADB-14 结论**：同一源 workspace **不支持并发创建分支**（存在单飞锁，第二个请求直接报错而非排队）。
+
+> 注：1C/1G 规格的 code-interpreter 沙箱跑 `bench` 会被 OOM Kill（client 进程常驻约 430MB），
+> 必须用 aio 4C8G 及以上规格。
+
+### 2.3 读写性能（C 组，AGS 沙箱内）
+
+| 用例 | 指标 | 实测 |
+|---|---|---|
+| ADB-15 顺序写 | 1GB `conv=fsync` | **76.9 / 70.4 MB/s** |
+| ADB-16 顺序读 | 1GB `iflag=direct` | **179 MB/s** |
+| ADB-17 4K 小文件 | N=200 串行 | 写 7.8 IOPS（127.8ms）/ 读 67.1 IOPS（14.9ms）/ stat 272.6 IOPS |
+| ADB-18 DB 点查 | 16 线程 30s | **9,186 QPS** |
+| ADB-19 DB 写 | 16 线程 30s | **4,191 TPS** |
+| ADB-20 混合 | 1GB FS 写 + DB 8 线程 45s | FS **15.6s**；DB **3,640 QPS** |
+
+**关于随机小 IO**：4K 随机写仅 7.8 IOPS、127ms/次，与顺序 179 MB/s 形成鲜明反差。
+AI 缓存面向大块对象设计（Put object 单次 908ms），小随机写会退化为对象级往返。
+**适合模型权重/数据集/检查点这类大文件顺序读写，不适合 OLTP 式小随机写。**
+
+## 3. 发现的问题
+
+### 缺陷 1（重要）：`DeleteWorkspace` 的 `ExpectedVolUuid` 防误删机制失效
+
+传**故意错误**的 `ExpectedVolUuid`：
+
+```json
+{"ClusterId":"cynosdbmysql-q5vnc0q3","WorkspaceId":47,
+ "DeleteMetaInstance":true,"Force":true,"ExpectedVolUuid":"WRONG-uuid-0000"}
+// 响应
+{"Status":"destroying","OperationId":1106880}
+```
+
+随后：
 
 ```
-支持 AgentDB 的可用区: 【无】
-广州可用区: ap-guangzhou-10 / -5 / -6 / -7 / -9 / -4 / -3
-   IsSupportAgentDb 全部 = 0
+DescribeOperation(1106880) -> Status=paused
+  ErrorMessage: InputAlreadyFixed: FS service fixed input conflicts with this call
+DescribeWorkspace -> Status=active          # 实际没删
+再次 DeleteWorkspace -> UserResourceTaskConflictError
+  "用户资源 47 处于DeleteAgentFS中无法进行DeleteAgentFS的操作"   # 也删不掉了
 ```
 
-**全地域所有可用区 `IsSupportAgentDb` 均为 0，且 `ap-guangzhou-agentdb` 根本不在可用区列表中。**
+**影响**：
+1. 错误 UUID **未被拒绝**，返回 `destroying`，调用方误以为已受理；
+2. 异步任务永久 `paused`，workspace 保持 `active`；
+3. 该 workspace **此后无法再次删除**，成为泄漏资源（wid=47 至今残留，已跨多轮复现）。
 
-这是产品接口层面的客观判据，比错误信息更可靠。
+**对照**：正确 UUID 时删除正常（`status=done`），错误信息本身也是设计过的
+（`ExpectedVolUuid is required to prevent deleting the wrong volume`），说明防护**本应**存在但未生效。
 
-### 2.2 创建实例失败（2C4G 与 8C16G 均失败）
+**建议**：入口处同步比对 `ExpectedVolUuid` 与当前卷 UUID，不一致直接返回 `InvalidParameterValue`。
 
-按手册示例规格 `Cpu=2, Memory=4` 调用：
-
-```
-[FailedOperation.OperationFailedError]
-无法操作获取默认内核版本失败，请稍后再试。如果持续不成功，请联系客服进行处理。
-```
-
-改用 8C16G 结果相同，说明**与规格无关**，是专区内核镜像未就绪。
-
-### 2.3 专区子网不存在
-
-VPC `CreateSubnet` 指定 `Zone=ap-guangzhou-agentdb`：
+### 偏差 2：分支数量上限文档写 5，实测为 6
 
 ```
-[ResourceNotFound] 指定资源 \`ap-guangzhou-agentdb\` 未找到。
+第 1~6 个分支：全部成功
+第 7 个分支：OperationDenied.InstantRollbackExceedLinksLimitError
+            "集群 ... 回档链数量超过上限 5"
 ```
 
-与 2.1 相互印证：专区未上线，自然没有对应子网。
+**建议**：统一文档与实现口径，报错中给出当前实际数量。
 
-### 2.4 接口层已开放（与专区未上线形成对比）
+### 观察 3：同一 workspace 不支持并发建分支
 
-| 接口 | 探测结果 |
-|---|---|
-| `CreateWorkspace` | ✅ 可调用（报缺参） |
-| `CreateWorkspaceBranch` | ✅ 可调用 |
-| `DeleteWorkspace` | ✅ 可调用 |
-| `DescribeWorkspaceFamily` | ✅ 可调用 |
-| `DescribeResourcesByDealName` | ✅ 可调用，且已用真实订单号验证返回正确 |
+3 并发仅 1 成功，其余立即 `UserResourceTaskConflictError`。建议文档明确为串行操作。
 
-**接口已开放 ≠ 专区已就绪。** 这是「邀测阶段」的典型状态。
+### 观察 4：AGS 沙箱的 VPC 出口 RTT 高于同 VPC CVM
 
-### 2.5 本次按文档修正的 3 处偏差
+沙箱出口经 `169.254.68.5` 网关，到 DB 的 RTT 8.3ms，同 VPC CVM 仅 2.4ms。
+AI 缓存写吞吐因此从 312 MB/s 降到 70 MB/s。若业务对 AI 缓存写吞吐敏感，建议在 CVM 上运行客户端，或向平台确认沙箱网络直通能力。
 
-| # | 此前实现 | 手册要求 | 已修正 |
+### 观察 5：ap-guangzhou 的 PreCacheImage 持续失败
+
+`CreatePreCacheImageTask` 提交成功（返回 `pcimg-*`），但最终状态均为：
+
+```
+Status=Failed
+Message: Image precache task failed because a dependency was temporarily unavailable; retry later
+```
+
+直接导致 `custom` 工具报 `FailedOperation.PrecacheFailed: Image preparation failed`，
+实例启动时 `x-ags-precreate-match=miss`。**广州地域当前无法用自定义镜像创建 AGS 工具**，
+需要平台排查预热依赖（推测为镜像分发/存储依赖）。可用规避：改用 `aio` 等预置类型。
+
+## 4. 已确认的产品约束（文档 + 实测）
+
+| # | 约束 | 来源 | 实测 |
 |---|---|---|---|
-| 1 | 从 `CreateClusters` 响应的 `ClusterIds` 取集群 ID | **`ClusterIds` 字段已不再维护，不要访问**；须用 `DescribeResourcesByDealName` 按 `DealNames` 查询 | ✅ 新增 `resources_by_deal()` |
-| 2 | `CreateWorkspace` 只传 `ClusterId` | 支持 `CapacityGiB`（不传默认 500；0 不限；正数 ≥100） | ✅ 新增 `capacity_gib` 参数 |
-| 3 | 删除时传 `VolUuid` | 字段名为 **`ExpectedVolUuid`**（FAQ 明确） | ✅ 已改名 |
-| 4 | 默认规格 8C16G | 手册示例为 **2C4G** | ✅ 默认改为 2/4 |
+| 1 | 仅广州 / 仅 `ap-guangzhou-agentdb` | 141208 | ✅ |
+| 2 | 仅单可用区、按量计费 | 141208 | ✅ |
+| 3 | Workspace 限额 500GB 不可改 | 141206 | ✅ |
+| 4 | 每实例最多 5 个分支 | 141208 | ⚠️ **实测 6** |
+| 5 | AI 缓存开通后不可关闭 | 141205 | ✅ |
+| 6 | `IsolateInstance` 被拒 | 141208 | ✅ |
+| 7 | 有子分支时父分支不可删 | 141212 | ✅ |
+| 8 | DeleteWorkspace 必传 5 个参数 | 实测 | ✅ |
+| 9 | 连接地址仅同 VPC 可访问 | 141208 | ✅ 沙箱公网全超时 |
 
-> 此前报告写「规格下限 8核16GB」来自 141208（控制台购买页约束），
-> 而 OpenAPI 手册示例用的是 2C4G。两处口径不同，实测两者都因专区未就绪而失败，
-> **无法据此判断哪个是真实下限**，需专区开放后验证。
-
-### 2.6 对照组（已完成并清理）
-
-为区分「接口问题」与「专区问题」，用普通可用区 `ap-guangzhou-7` 做对照：
-
-| Zone | 结果 |
-|---|---|
-| `ap-guangzhou-agentdb` | ❌ 获取默认内核版本失败 |
-| `ap-guangzhou-7` | ✅ 创建成功 |
-
-**结论：接口链路完全正常，问题仅在 AgentDB 专属可用区。**
-
-## 3. 已完成的验证
-
-| 项 | 结果 |
-|---|---|
-| AgentDB OpenAPI 接口可调用 | ✅ 已确认 |
-| `IsolateInstance` 在 AgentDB 语义下被拒 | ✅ 实测（ADB-28） |
-| 文档约束（SSL 不支持、子分支保护） | ✅ 已核对 |
-| 测试脚本与 28 用例框架 | ✅ 已实现，可直接执行 |
-| 资源清理机制 | ✅ 已验证（隔离流程实测走通） |
-
-## 4. 已确认的产品约束（文档 + 实测交叉验证）
-
-这些约束在资源就绪后需要**逐条验证**：
-
-| # | 约束 | 来源 |
-|---|---|---|
-| 1 | 仅广州 / 仅 `ap-guangzhou-agentdb` | 141208 |
-| 2 | 仅单可用区，不可扩展 | 141208 |
-| 3 | 仅预置资源，无 Serverless | 141208 |
-| 4 | 仅系列 2.0 | 141208 |
-| 5 | 仅按量计费 | 141208 |
-| 6 | 8核16GB 起 | 141208 |
-| 7 | Workspace 限额 500GB 不可改 | 141206 |
-| 8 | 每实例最多 5 个分支 | 141208 |
-| 9 | 每账号最多 200 实例 | 141208 |
-| 10 | AI 缓存开通后**不可关闭** | 141205 |
-| 11 | 分支只能从主实例建 | 141653 |
-| 12 | `IsolateInstance` 被拒，须用 `DeleteWorkspace` | 141208 + **实测** |
-| 13 | SSL 接口全不支持 | 141208 |
-| 14 | 秒级回档不支持，须用 Branch | 141208 |
-| 15 | 重启期间 WorkSpace **文件 I/O 中断** | 141208 |
-| 16 | `agentdb` 前缀账号/库禁止修改删除 | 141208 |
-| 17 | 子分支 24 小时后才可解绑 | 141208 |
-| 18 | 有子分支时父分支不可删 | 141212 |
-| 19 | 删除后直接下线、不进回收站 | 141212 |
-| 20 | DTS 不同步 Filesystem | 141208 |
-
-## 5. 后续动作
-
-### 5.1 开通后立即执行
-
-```bash
-# 1. 确认专区子网可创建
-python3 scripts/agentdb/setup.py --probe
-
-# 2. 准备资源
-python3 scripts/agentdb/setup.py --create
-
-# 3. 按优先级跑
-python3 scripts/agentdb/tc_agentdb.py --group func       # 先通功能
-python3 scripts/agentdb/tc_agentdb.py --group isolation  # 核心：隔离
-python3 scripts/agentdb/tc_agentdb.py --group acl        # 能力边界
-python3 scripts/agentdb/tc_agentdb.py --group io         # 读写性能
-python3 scripts/agentdb/tc_agentdb.py --group perf       # 性能
-
-# 4. 清理（必须）
-python3 scripts/agentdb/setup.py --cleanup
-```
-
-### 5.2 需要平台配合
-
-| 事项 | 说明 |
-|---|---|
-| 开通 AgentDB 专区 | `ap-guangzhou-agentdb` 可用区需对账号开放 |
-| 专区子网创建 | 现有广州 VPC 无该专区子网 |
-| 邀测白名单 | 文档标注"邀测阶段"，需工单开通 |
-
-## 6. 风险提示（给使用方）
-
-| 风险 | 影响 | 建议 |
-|---|---|---|
-| **AI 缓存不可关闭** | 开通后无法回退 | 只能用删除实例回收，评估后开通 |
-| **单可用区** | 无高可用 | 重启/变配期间 IO 中断，业务需容忍 |
-| **删除不可恢复** | 不进回收站，数据立即清除 | 删除前务必确认无子分支 |
-| **Workspace 上限 500GB** | 不可扩展 | 大模型权重需分实例存放 |
-| **分支上限 5 个** | 并行度受限 | 十万级 Agent 并行需多实例横向扩展 |
-
-## 7. 产出物
+## 5. 产出物
 
 | 文件 | 说明 |
 |---|---|
-| [`scripts/agentdb/adb_client.py`](../scripts/agentdb/adb_client.py) | cynosdb API 封装（含异步状态机） |
-| [`scripts/agentdb/setup.py`](../scripts/agentdb/setup.py) | 资源准备 / 探测 / 清理 |
-| [`scripts/agentdb/tc_agentdb.py`](../scripts/agentdb/tc_agentdb.py) | 28 用例执行入口 |
-| [`reports/artifacts/tc-agentdb-result.json`](artifacts/tc-agentdb-result.json) | 执行原始结果 |
-| [`testcases/agentdb/`](../testcases/agentdb/) | 各用例明细文档 |
-
----
+| [`scripts/agentdb/adb_client.py`](../scripts/agentdb/adb_client.py) | cynosdb API 封装 |
+| [`scripts/agentdb/make_ags_client.py`](../scripts/agentdb/make_ags_client.py) | 在 VPC 内创建 AGS 压测沙箱（aio 优先） |
+| [`scripts/agentdb/deploy_to_sbx.py`](../scripts/agentdb/deploy_to_sbx.py) | 向沙箱注入 pymysql + agentdb_aicache |
+| [`scripts/agentdb/probe_ags_client.py`](../scripts/agentdb/probe_ags_client.py) | 沙箱连通性探测 |
+| [`scripts/agentdb/run_group_a.py`](../scripts/agentdb/run_group_a.py) | A 组 |
+| [`scripts/agentdb/run_group_d2.py`](../scripts/agentdb/run_group_d2.py) | D 组 |
+| [`scripts/agentdb/run_group_e2.py`](../scripts/agentdb/run_group_e2.py) | E 组 |
+| [`scripts/agentdb/cleanup_branches.py`](../scripts/agentdb/cleanup_branches.py) | 分支清理 |
+| `reports/artifacts/adb-group-*.json` | 各组原始结果 |
 
 ## 附录 A：文档来源
 

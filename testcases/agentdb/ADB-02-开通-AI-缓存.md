@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | ⛔ **BLOCKED** |
+| 结论 | ✅ **PASS** |
 | 分组 | A 功能 |
 | 被测接口 | `CreateWorkspace` |
 | 执行时间 | 2026-12-04 |
@@ -26,11 +26,11 @@ Status=done，Result 含 WorkspaceId / VolUuid
 
 ## 执行结果
 
-⛔ **BLOCKED**
+✅ **PASS**
 
-依赖 ADB-01
+CreateWorkspace active，CapacityGiB=500，WorkspaceId=28
 
-> 属资源就绪状态问题，非产品缺陷。专区开放后可直接重跑。
+> 重复开通被拒：metadata cluster is reserved or bound to an FS
 
 ## 复现
 

@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | ⛔ **BLOCKED** |
+| 结论 | ✅ **PASS** |
 | 分组 | A 功能 |
 | 被测接口 | `DescribeWorkspace` |
 | 执行时间 | 2026-12-04 |
@@ -26,11 +26,11 @@ DescribeWorkspace(ClusterId)
 
 ## 执行结果
 
-⛔ **BLOCKED**
+✅ **PASS**
 
-依赖 ADB-02
+VolUuid/FamilyId/MountCredential 字段齐全，UsedGiB=0
 
-> 属资源就绪状态问题，非产品缺陷。专区开放后可直接重跑。
+> MountCredential 以 DBC1 开头，API 可直接获取（无需控制台）
 
 ## 复现
 

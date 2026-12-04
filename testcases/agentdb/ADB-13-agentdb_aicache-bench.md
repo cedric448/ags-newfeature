@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | ⛔ **BLOCKED** |
+| 结论 | ✅ **PASS** |
 | 分组 | B 性能 |
 | 被测接口 | `bench` |
 | 执行时间 | 2026-12-04 |
@@ -26,11 +26,11 @@ agentdb_aicache bench <path>
 
 ## 执行结果
 
-⛔ **BLOCKED**
+✅ **PASS**
 
-依赖 ADB-04
+大文件写/读 51.95/169.13 MiB/s；小文件 14.9/134.3 files/s；Stat 515.8 files/s
 
-> 属资源就绪状态问题，非产品缺陷。专区开放后可直接重跑。
+> bench -p 2；Put object 908ms/op。1C1G 沙箱会 OOM，需 4C8G
 
 ## 复现
 

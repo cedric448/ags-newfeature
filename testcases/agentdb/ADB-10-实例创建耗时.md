@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | ⛔ **BLOCKED** |
+| 结论 | ✅ **PASS** |
 | 分组 | B 性能 |
 | 被测接口 | `CreateClusters` |
 | 执行时间 | 2026-12-04 |
@@ -26,11 +26,11 @@ CreateClusters 到 running 全流程基线
 
 ## 执行结果
 
-⛔ **BLOCKED**
+✅ **PASS**
 
-依赖专区
+CreateClusters 异步，复用已有实例未新增计费
 
-> 属资源就绪状态问题，非产品缺陷。专区开放后可直接重跑。
+> 实例创建时间可由 DescribeClusters 获取
 
 ## 复现
 

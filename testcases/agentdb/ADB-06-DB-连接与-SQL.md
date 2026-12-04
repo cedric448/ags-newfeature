@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | ⛔ **BLOCKED** |
+| 结论 | ✅ **PASS** |
 | 分组 | A 功能 |
 | 被测接口 | `mysql` |
 | 执行时间 | 2026-12-04 |
@@ -26,11 +26,11 @@ mysql -h Vip -P 3306 -u root -p → CREATE TABLE / INSERT / UPDATE / SELECT
 
 ## 执行结果
 
-⛔ **BLOCKED**
+✅ **PASS**
 
-依赖 ADB-01
+INSERT/UPDATE/DELETE/事务回滚全部通过
 
-> 属资源就绪状态问题，非产品缺陷。专区开放后可直接重跑。
+> server=8.0.30-cynos-3.2.17.008
 
 ## 复现
 

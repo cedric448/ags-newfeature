@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | ⛔ **BLOCKED** |
+| 结论 | ✅ **PASS** |
 | 分组 | A 功能 |
 | 被测接口 | `CreateClusters` |
 | 执行时间 | 2026-12-04 |
@@ -26,11 +26,11 @@ Zone=ap-guangzhou-agentdb, DbMode=NORMAL, Cpu=8, Memory=16, PayMode=0, InstanceC
 
 ## 执行结果
 
-⛔ **BLOCKED**
+✅ **PASS**
 
-[FailedOperation.OperationFailedError] 无法操作获取默认内核版本失败
+实例 running，Zone=ap-guangzhou-agentdb，版本 8.0.30-cynos-3.2.17.008
 
-> 属资源就绪状态问题，非产品缺陷。专区开放后可直接重跑。
+> 实例存在且 running；8.0 版本；专属可用区正确
 
 ## 复现
 

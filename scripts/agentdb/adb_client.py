@@ -153,12 +153,20 @@ class AgentDB:
             "WorkspaceName": name,
         })
 
-    def delete_workspace(self, *, workspace_id: int, vol_uuid: str | None = None,
+    def delete_workspace(self, *, cluster_id: str, workspace_id: int, vol_uuid: str,
                          is_main: bool = False) -> dict:
-        """删除工作区/分支（异步）。AgentDB 用它代替 IsolateInstance。"""
-        payload: dict[str, Any] = {"WorkspaceId": workspace_id}
-        if vol_uuid:
-            payload["ExpectedVolUuid"] = vol_uuid
+        """删除工作区/分支（异步）。AgentDB 用它代替 IsolateInstance。
+
+        实测必传：ClusterId、WorkspaceId、DeleteMetaInstance、Force、ExpectedVolUuid
+        （ExpectedVolUuid 用于防止误删卷，取自 DescribeWorkspace）。
+        """
+        payload: dict[str, Any] = {
+            "ClusterId": cluster_id,
+            "WorkspaceId": workspace_id,
+            "DeleteMetaInstance": True,
+            "Force": True,
+            "ExpectedVolUuid": vol_uuid,
+        }
         if is_main:
             payload["IsMainWorkspace"] = True
         return self.call("DeleteWorkspace", payload)

@@ -12,3 +12,14 @@ venv/
 .vscode/
 .idea/
 .DS_Store
+
+# 临时调试脚本（下划线前缀）
+scripts/agentdb/_*.py
+scripts/agentdb/_*.sh
+
+# 大体积工具与临时目录
+tools/
+tmp/
+.codebuddy/
+ags-system-disk-demo/
+networkpolicy-docs 3/

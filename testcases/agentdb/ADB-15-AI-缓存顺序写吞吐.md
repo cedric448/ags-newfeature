@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | ⛔ **BLOCKED** |
+| 结论 | ✅ **PASS** |
 | 分组 | C 读写性能 |
 | 被测接口 | `dd` |
 | 执行时间 | 2026-12-04 |
@@ -26,11 +26,11 @@ dd if=/dev/zero of=/mnt/agentdb/big bs=1M count=1024 oflag=direct
 
 ## 执行结果
 
-⛔ **BLOCKED**
+✅ **PASS**
 
-依赖 ADB-04
+AGS 沙箱内 1GB 顺序写 76.9/70.4 MB/s
 
-> 属资源就绪状态问题，非产品缺陷。专区开放后可直接重跑。
+> 沙箱出口 RTT 8.3ms；同 VPC CVM 可到 312 MB/s
 
 ## 复现
 

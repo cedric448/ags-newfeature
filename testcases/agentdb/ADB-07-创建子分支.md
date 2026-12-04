@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 结论 | ⛔ **BLOCKED** |
+| 结论 | ✅ **PASS** |
 | 分组 | A 功能 |
 | 被测接口 | `CreateWorkspaceBranch` |
 | 执行时间 | 2026-12-04 |
@@ -26,11 +26,11 @@ done；Members 含新分支且 ParentWorkspaceId 指向父
 
 ## 执行结果
 
-⛔ **BLOCKED**
+✅ **PASS**
 
-依赖 ADB-01
+分支创建 16.6s 到 done，WorkspaceId=29，Family 可见
 
-> 属资源就绪状态问题，非产品缺陷。专区开放后可直接重跑。
+> OperationId 返回后轮询 DescribeOperation
 
 ## 复现
 
