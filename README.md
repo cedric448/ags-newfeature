@@ -25,6 +25,7 @@
 | TC-11 | 镜像预热 PreCacheImage 接口 | ✅ PASS | 14/14 | [报告](reports/cases/TC-11-PRECACHE.md) |
 | TC-12 | VPC 代理出网 + NetworkPolicy 禁网/放行 | ✅ PASS | 11/11 | [报告](reports/cases/TC-12-NETPOLICY.md) |
 | TC-GPU | GPU 沙箱全链路（镜像/工具/运行/存储/访问） | ⚠️ 4 组通过 / 1 组缺陷 | 35/40 | [用例全集](reports/TC-GPU-CASES.md) |
+| TC-AgentDB | TDSQL AgentDB（广州）功能/性能/隔离 | ⛔ 1 PASS / 27 BLOCKED | 1/28 | [用例全集](reports/TC-AGENTDB-CASES.md) |
 
 **合计：12 个测试例，147 个检查点；累计 3 个缺陷（BUG-01/02、DEFECT-GPU-01）。**
 
@@ -318,6 +319,68 @@ python3 scripts/tc_gpu.py --group tool
 python3 scripts/tc_gpu.py --group runtime
 python3 scripts/tc_gpu.py --group access
 python3 scripts/tc_gpu.py --group storage
+```
+
+---
+
+## AgentDB 测试（TC-AgentDB）
+
+TDSQL-C MySQL AI 能力（Workspace / AI 缓存 / Branch）测试，**地域限定广州**
+（`ap-guangzhou-agentdb` 专区）。28 个用例覆盖功能、性能、读写 FS/DB、隔离性、隔离能力。
+完整文档见 **[reports/TC-AGENTDB-CASES.md](reports/TC-AGENTDB-CASES.md)**。
+
+| 组 | 用例 | 结论 | 说明 |
+|---|---|---|---|
+| **A 功能** | ADB-01 ~ 08 | ⛔ BLOCKED | 专区未就绪 |
+| **B 性能** | ADB-09 ~ 14 | ⛔ BLOCKED | 依赖实例 |
+| **C 读写性能** | ADB-15 ~ 20 | ⛔ BLOCKED | 依赖实例 |
+| **D 隔离性** | ADB-21 ~ 25 | ⛔ BLOCKED | 依赖分支 |
+| **E 隔离能力** | ADB-26 ~ 28 | ⚠️ 1 PASS / 2 BLOCKED | ADB-28 已实测 |
+
+### 阻塞根因
+
+| 检查 | 结果 |
+|---|---|
+| `CreateWorkspace` 接口 | ✅ 已开放 |
+| `ap-guangzhou-agentdb` 可用区 | ❌ **不存在** |
+| 专区子网（`CreateSubnet` 指定该 Zone） | ❌ `ResourceNotFound` |
+| 对照：普通可用区 `ap-guangzhou-7` 创建实例 | ✅ 成功（但无 AgentDB 能力） |
+
+**结论：API 已开放，但 AgentDB 专属可用区资源未就绪** —— 文档亦标注「邀测阶段」。
+
+### 产品关键约束（文档交叉核对）
+
+| 约束 | 值 |
+|---|---|
+| 地域 / 可用区 | 仅广州 / 仅 `ap-guangzhou-agentdb` |
+| 部署 | 仅单可用区，不可扩展 |
+| 实例形态 | 仅预置资源，无 Serverless |
+| 产品系列 | 仅 2.0 |
+| 计费 | 仅按量 |
+| 规格下限 | 8核16GB |
+| Workspace 限额 | **500GB**，不可修改 |
+| 分支上限 | **每实例 5 个** |
+| AI 缓存 | **开通后不可关闭** |
+| 隔离方式 | `IsolateInstance` 被拒，须用 `DeleteWorkspace` |
+| SSL 接口 | 全部不支持 |
+
+### 目录
+
+| 路径 | 说明 |
+|---|---|
+| [`reports/TC-AGENTDB-CASES.md`](reports/TC-AGENTDB-CASES.md) | **用例全集**（设计/步骤/结论） |
+| [`scripts/agentdb/adb_client.py`](scripts/agentdb/adb_client.py) | cynosdb API 封装（含异步状态机） |
+| [`scripts/agentdb/setup.py`](scripts/agentdb/setup.py) | 探测 / 资源准备 / 清理 |
+| [`scripts/agentdb/tc_agentdb.py`](scripts/agentdb/tc_agentdb.py) | 28 用例执行入口 |
+| [`testcases/agentdb/`](testcases/agentdb/) | 28 个用例明细 |
+
+### 执行
+
+```bash
+python3 scripts/agentdb/setup.py --probe                              # 零成本探测
+python3 scripts/agentdb/setup.py --create                             # 创建资源
+python3 scripts/agentdb/tc_agentdb.py --all                           # 全量 28 用例
+python3 scripts/agentdb/setup.py --cleanup                            # 清理
 ```
 
 ---
