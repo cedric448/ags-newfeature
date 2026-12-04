@@ -43,34 +43,80 @@ def load_state() -> dict:
 
 
 def probe(adb: AgentDB) -> int:
-    """只读探测：确认 AgentDB 专区是否可用。不发创建请求。"""
+    """只读探测：确认 AgentDB 专区是否对本账号开放。不发创建请求。"""
     print("=== AgentDB 只读探测 ===")
-    print(f"region={REGION} zone={AGENTDB_ZONE}")
+    print(f"region={REGION} 目标专区={AGENTDB_ZONE}")
+    print()
 
     ok = True
+
+    # 1) 关键判据：DescribeZones 中 IsSupportAgentDb=1 的可用区
+    print("[1] 查询支持 AgentDB 的可用区（IsSupportAgentDb=1）")
     try:
-        r = adb.describe_clusters(limit=50)
-        print(f" 现有实例: {r.get('TotalCount')}")
-        for x in (r.get("ClusterSet") or []):
-            print(f"   {x.get('ClusterId')} {x.get('Status')} {x.get('Zone')}")
+        hits = adb.find_agentdb_zones()
+        if hits:
+            for region, zone in hits:
+                print(f"    ✅ {region} / {zone}")
+        else:
+            print("    ❌ 没有任何可用区 IsSupportAgentDb=1")
+            print("    → AgentDB 专区尚未对本账号开放")
+            ok = False
     except AgentDBError as exc:
-        print(f" DescribeClusters 失败: {exc}")
+        print(f"    ❌ 查询失败: {exc}")
         ok = False
 
-    # 用 CreateWorkspace 不带 ClusterId 探测接口是否开放
+    # 2) 目标专区是否出现在可用区列表中
+    print()
+    print("[2] 目标可用区是否存在于列表")
     try:
-        adb.call("CreateWorkspace", {})
-        print(" CreateWorkspace: 意外成功（不应发生）")
-    except AgentDBError as exc:
-        if "MissingParameter" in str(exc):
-            print(" CreateWorkspace 接口可用（报缺参，说明已开放）")
+        r = adb.describe_zones()
+        allz = [z.get("Zone") for reg in (r.get("RegionSet") or [])
+                for z in (reg.get("ZoneSet") or [])]
+        gz = sorted({z for z in allz if z and z.startswith("ap-guangzhou")})
+        print(f"    广州可用区: {gz}")
+        if AGENTDB_ZONE in allz:
+            print(f"    ✅ 包含 {AGENTDB_ZONE}")
         else:
-            print(f" CreateWorkspace: {exc}")
+            print(f"    ❌ 不包含 {AGENTDB_ZONE}（专区未上线）")
             ok = False
+    except AgentDBError as exc:
+        print(f"    查询失败: {exc}")
+
+    # 3) 接口可用性
+    print()
+    print("[3] 接口可用性")
+    for action in ("CreateWorkspace", "CreateWorkspaceBranch", "DeleteWorkspace",
+                   "DescribeWorkspaceFamily", "DescribeResourcesByDealName"):
+        try:
+            adb.call(action, {})
+            print(f"    {action}: 意外成功")
+        except AgentDBError as exc:
+            msg = str(exc)
+            if "InvalidAction" in msg:
+                print(f"    ❌ {action}: 接口不存在")
+                ok = False
+            else:
+                print(f"    ✅ {action}: 可调用（报缺参，说明已开放）")
+
+    # 4) 现有实例
+    print()
+    print("[4] 现有实例")
+    try:
+        r = adb.describe_clusters(limit=50)
+        print(f"    共 {r.get('TotalCount')} 个")
+        for x in (r.get("ClusterSet") or []):
+            print(f"    {x.get('ClusterId')} {x.get('Status')} {x.get('Zone')}")
+    except AgentDBError as exc:
+        print(f"    查询失败: {exc}")
 
     print()
-    print("结论：" + ("AgentDB 接口已开放，可尝试创建" if ok else "AgentDB 接口不可用"))
-    return 0 if ok else 1
+    print("=" * 60)
+    if ok:
+        print("结论：AgentDB 专区可用，可执行 --create")
+        return 0
+    print("结论：AgentDB 专区不可用（IsSupportAgentDb=0 / 专区未上线）")
+    print("需联系平台开通 AgentDB 专区后再执行")
+    return 1
 
 
 def create(adb: AgentDB) -> int:

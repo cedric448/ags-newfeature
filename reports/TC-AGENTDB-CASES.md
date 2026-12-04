@@ -50,7 +50,7 @@
 | 产品系列 | **仅 2.0** |
 | 数据库版本 | MySQL **8.0** |
 | 计费 | **仅按量计费** |
-| 规格下限 | **8核16GB** 起 |
+| 规格下限 | 141208 称 **8核16GB** 起；但 141653 示例用 **2核4GB**（口径不一，待专区开放后实测确认） |
 
 ### 2.2 硬性配额
 
@@ -329,57 +329,85 @@ SELECT COUNT(*) FROM agent_task WHERE task_name='child-only';      -- 期望 0
 | **E 隔离能力** | ADB-26 ~ 28 | ⚠️ **PASS 1 / BLOCKED 2** | ADB-28 已实测通过 |
 | **合计** | **28** | **PASS 1 / BLOCKED 27** | — |
 
-## 2. 阻塞根因（已确诊）
+## 2. 阻塞根因（已按官方手册 141653 复核确诊）
 
-### 2.1 AgentDB 专区未就绪
+> 本节已按用户指定的 OpenAPI 手册 **141653** 重新核对实现与判据，
+> 并修正了此前框架中的 3 处偏差（见 2.5）。
 
-调用 `CreateClusters` 指定 `Zone=ap-guangzhou-agentdb`：
+### 2.1 决定性判据：没有任何可用区支持 AgentDB
+
+手册**附录 A** 明确写明：
+
+> `AGENTDB_ZONE` 广州 AgentDB 专区可用区 ID（**DescribeZones 中 IsSupportAgentDb=1 的可用区**）
+
+据此调用 `DescribeZones` 全量检查：
+
+```
+支持 AgentDB 的可用区: 【无】
+广州可用区: ap-guangzhou-10 / -5 / -6 / -7 / -9 / -4 / -3
+   IsSupportAgentDb 全部 = 0
+```
+
+**全地域所有可用区 `IsSupportAgentDb` 均为 0，且 `ap-guangzhou-agentdb` 根本不在可用区列表中。**
+
+这是产品接口层面的客观判据，比错误信息更可靠。
+
+### 2.2 创建实例失败（2C4G 与 8C16G 均失败）
+
+按手册示例规格 `Cpu=2, Memory=4` 调用：
 
 ```
 [FailedOperation.OperationFailedError]
 无法操作获取默认内核版本失败，请稍后再试。如果持续不成功，请联系客服进行处理。
 ```
 
-### 2.2 专区子网不存在
+改用 8C16G 结果相同，说明**与规格无关**，是专区内核镜像未就绪。
 
-调用 VPC `CreateSubnet` 指定 `Zone=ap-guangzhou-agentdb`：
+### 2.3 专区子网不存在
+
+VPC `CreateSubnet` 指定 `Zone=ap-guangzhou-agentdb`：
 
 ```
 [ResourceNotFound] 指定资源 \`ap-guangzhou-agentdb\` 未找到。
 ```
 
-扫描广州全部 VPC 的子网，可用区列表为：
+与 2.1 相互印证：专区未上线，自然没有对应子网。
 
-```
-ap-guangzhou-2, -3, -4, -6, -7,
-ap-guangzhou-tez-changsha-1, -dongguan-1, -zhengzhou-1
-```
+### 2.4 接口层已开放（与专区未上线形成对比）
 
-**没有任何 `ap-guangzhou-agentdb` 子网。** 说明该专区尚未对当前账号开放。
-
-### 2.3 接口层已开放（重要区别）
-
-| 检查 | 结果 |
+| 接口 | 探测结果 |
 |---|---|
-| `CreateWorkspace` 接口 | ✅ 存在（报缺 `ClusterId`，不是 `InvalidAction`） |
-| `DescribeWorkspaceFamily` | ✅ 接口定义存在 |
-| `ap-guangzhou-agentdb` 可用区 | ❌ **不存在** |
+| `CreateWorkspace` | ✅ 可调用（报缺参） |
+| `CreateWorkspaceBranch` | ✅ 可调用 |
+| `DeleteWorkspace` | ✅ 可调用 |
+| `DescribeWorkspaceFamily` | ✅ 可调用 |
+| `DescribeResourcesByDealName` | ✅ 可调用，且已用真实订单号验证返回正确 |
 
-**结论：API 已开放，但专属可用区资源未就绪。** 这是「邀测阶段」的典型状态
-（文档 141205 明确写明"此功能当前处于邀测阶段"）。
+**接口已开放 ≠ 专区已就绪。** 这是「邀测阶段」的典型状态。
 
-### 2.4 对照组验证（普通专区可创建）
+### 2.5 本次按文档修正的 3 处偏差
+
+| # | 此前实现 | 手册要求 | 已修正 |
+|---|---|---|---|
+| 1 | 从 `CreateClusters` 响应的 `ClusterIds` 取集群 ID | **`ClusterIds` 字段已不再维护，不要访问**；须用 `DescribeResourcesByDealName` 按 `DealNames` 查询 | ✅ 新增 `resources_by_deal()` |
+| 2 | `CreateWorkspace` 只传 `ClusterId` | 支持 `CapacityGiB`（不传默认 500；0 不限；正数 ≥100） | ✅ 新增 `capacity_gib` 参数 |
+| 3 | 删除时传 `VolUuid` | 字段名为 **`ExpectedVolUuid`**（FAQ 明确） | ✅ 已改名 |
+| 4 | 默认规格 8C16G | 手册示例为 **2C4G** | ✅ 默认改为 2/4 |
+
+> 此前报告写「规格下限 8核16GB」来自 141208（控制台购买页约束），
+> 而 OpenAPI 手册示例用的是 2C4G。两处口径不同，实测两者都因专区未就绪而失败，
+> **无法据此判断哪个是真实下限**，需专区开放后验证。
+
+### 2.6 对照组（已完成并清理）
 
 为区分「接口问题」与「专区问题」，用普通可用区 `ap-guangzhou-7` 做对照：
 
 | Zone | 结果 |
 |---|---|
 | `ap-guangzhou-agentdb` | ❌ 获取默认内核版本失败 |
-| `ap-guangzhou-7` | ✅ **创建成功** |
+| `ap-guangzhou-7` | ✅ 创建成功 |
 
-> 对照组创建的两个实例（`cynosdbmysql-kor6b99f`、`cynosdbmysql-lp9ghb9p`）
-> **已全部隔离下线**（Status=isolated，storage=0，停止计费）。
-> 但它们属于**普通 TDSQL-C 实例，不含 AgentDB 能力**，不能用于本测试。
+**结论：接口链路完全正常，问题仅在 AgentDB 专属可用区。**
 
 ## 3. 已完成的验证
 

@@ -55,6 +55,25 @@ class AgentDB:
     def describe_clusters(self, limit: int = 50) -> dict:
         return self.call("DescribeClusters", {"Limit": limit})
 
+    def describe_zones(self) -> dict:
+        """列举可用区，用于判断是否存在 IsSupportAgentDb=1 的专区。"""
+        return self.call("DescribeZones", {})
+
+    def find_agentdb_zones(self) -> list[tuple[str, str]]:
+        """返回所有支持 AgentDB 的 (Region, Zone)。空列表说明专区未开放。"""
+        r = self.describe_zones()
+        out = []
+        for reg in (r.get("RegionSet") or r.get("ZoneSet") or []):
+            region = reg.get("Region")
+            for z in (reg.get("ZoneSet") or reg.get("Zones") or []):
+                if z.get("IsSupportAgentDb") == 1:
+                    out.append((region, z.get("Zone")))
+        return out
+
+    def resources_by_deal(self, deal_names: list[str]) -> dict:
+        """按订单号查集群 ID（文档明确 ClusterIds 字段已废弃，须用本接口）。"""
+        return self.call("DescribeResourcesByDealName", {"DealNames": deal_names})
+
     def cluster_detail(self, cluster_id: str) -> dict:
         return self.call("DescribeClusterDetail", {"ClusterId": cluster_id}).get("Detail") or {}
 
@@ -100,7 +119,7 @@ class AgentDB:
 
     # ---------------------------------------------------------------- 变更
 
-    def create_clusters(self, *, vpc_id: str, subnet_id: str, cpu: int = 8, memory: int = 16,
+    def create_clusters(self, *, vpc_id: str, subnet_id: str, cpu: int = 2, memory: int = 4,
                         password: str | None = None, zone: str = AGENTDB_ZONE) -> dict:
         """创建 AgentDB 主实例。AgentDB 专区仅支持预置资源 + 按量 + 系列 2.0。"""
         return self.call("CreateClusters", {
@@ -117,9 +136,15 @@ class AgentDB:
             "AdminPassword": password or os.environ.get("AGENTDB_PASSWORD", "AgentDB@Test2026"),
         })
 
-    def create_workspace(self, cluster_id: str) -> dict:
-        """开通 AI 缓存（异步）。开通后不可关闭。"""
-        return self.call("CreateWorkspace", {"ClusterId": cluster_id})
+    def create_workspace(self, cluster_id: str, capacity_gib: int | None = None) -> dict:
+        """开通 AI 缓存（异步）。开通后不可关闭。
+
+        CapacityGiB：不传默认 500；0 表示不限制；正数不得小于 100。
+        """
+        payload: dict[str, Any] = {"ClusterId": cluster_id}
+        if capacity_gib is not None:
+            payload["CapacityGiB"] = capacity_gib
+        return self.call("CreateWorkspace", payload)
 
     def create_branch(self, *, source_workspace_id: int, name: str) -> dict:
         """基于主实例创建工作区子分支（异步）。"""
@@ -133,7 +158,7 @@ class AgentDB:
         """删除工作区/分支（异步）。AgentDB 用它代替 IsolateInstance。"""
         payload: dict[str, Any] = {"WorkspaceId": workspace_id}
         if vol_uuid:
-            payload["VolUuid"] = vol_uuid
+            payload["ExpectedVolUuid"] = vol_uuid
         if is_main:
             payload["IsMainWorkspace"] = True
         return self.call("DeleteWorkspace", payload)
